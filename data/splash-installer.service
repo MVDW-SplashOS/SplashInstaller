@@ -1,0 +1,34 @@
+# SplashOS installer on the live ISO: splash-installer fullscreen in cage
+# on tty1, as root (it partitions disks). Only when the boot entry asks for
+# it (splashos.installer, set by the ISO's GRUB menu); greetd is held back
+# by its drop-in then. PAMName gives cage a logind session (seat + DRM).
+[Unit]
+Description=SplashOS installer
+ConditionKernelCommandLine=splashos.installer
+After=systemd-user-sessions.service getty@tty1.service
+Conflicts=getty@tty1.service
+
+[Service]
+# take the display over from the boot screen, which stays up until the
+# installer's first frame (cage: CAGE_DEFER_OUTPUTS, wlroots: keep CRTC)
+ExecStartPre=-/usr/bin/systemctl stop splash-boot-screen.service
+ExecStart=/bin/sh -c '. /usr/share/splashos/render-env; exec env CAGE_DEFER_OUTPUTS=1 WLR_DRM_KEEP_ACTIVE_CRTCS=1 cage -d -s -- splash-installer'
+User=root
+PAMName=splash-installer
+Environment=XDG_SESSION_TYPE=wayland
+TTYPath=/dev/tty1
+StandardInput=tty-fail
+# logs to the journal, never onto the VT (journalctl -u splash-installer)
+StandardOutput=journal
+StandardError=journal
+# keep the boot picture: no VT reset/clear
+TTYReset=no
+TTYVHangup=no
+TTYVTDisallocate=no
+UtmpIdentifier=tty1
+UtmpMode=user
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=graphical.target

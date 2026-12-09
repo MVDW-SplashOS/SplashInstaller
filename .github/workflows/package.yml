@@ -1,0 +1,98 @@
+# Packages splash_installer for SplashBuilder:
+#
+#   1. verification build (crates vendored here, so the offline build inside
+#      the package is proven to work)
+#   2. assembles the SOURCE package tarball: sources + vendored crates in
+#      one <pkg>-<ver>/ top-level dir, like every other package
+#   3. publishes it as a pre-release asset; configuration's
+#      upstream-sources.yml points at it, and BuildScripts' deploy workflow
+#      repacks it with the splash_installer/<ver> manifest and build script and puts
+#      it on syspkg
+#
+# Runs on every push to main and on v* tags; the version comes from
+# Cargo.toml (an existing release of that version is updated).
+name: package splash_installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout the sources
+        uses: actions/checkout@v4
+
+      - name: Checkout BuildScripts (manifest + build script, if there yet)
+        uses: actions/checkout@v4
+        with:
+          repository: MVDW-SplashOS/BuildScripts
+          ref: main
+          path: buildscripts
+          persist-credentials: false
+
+      - name: Read the package version from Cargo.toml
+        id: version
+        run: |
+          ver="$(sed -n 's/^version *= *"\(.*\)".*$/\1/p' Cargo.toml | head -n1)"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "package version: $ver"
+
+      - name: Install the GTK4/libadwaita dev libraries (verification build)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
+
+      - name: Set up the rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Vendor the crate dependencies
+        run: |
+          cargo vendor --locked vendor > /dev/null
+          mkdir -p .cargo
+          cat > .cargo/config.toml << 'EOF'
+          [source.crates-io]
+          replace-with = "vendored-sources"
+
+          [source.vendored-sources]
+          directory = "vendor"
+          EOF
+
+      - name: Verification build (offline, vendored)
+        run: cargo build --release --offline
+
+      - name: Assemble the source package tarball
+        id: package
+        run: |
+          ver="${{ steps.version.outputs.version }}"
+          pkg="splash_installer-$ver"
+          mkdir -p "stage/$pkg"
+          cp -r Cargo.toml Cargo.lock README.md src data .cargo vendor "stage/$pkg/"
+          # the BuildScripts manifest + build script inside the tree, as in
+          # every repacked package (when BuildScripts has this version yet)
+          bs="buildscripts/splash_installer/$ver"
+          if [ -d "$bs" ]; then
+            mkdir -p "stage/$pkg/build"
+            cp "$bs/manifest.yml" "stage/$pkg/"
+            cp "$bs/build/"*.sh "stage/$pkg/build/"
+          fi
+          tar --owner=0 --group=0 --numeric-owner \
+              -cJf "$pkg.tar.xz" -C stage "$pkg"
+          echo "tarball=$pkg.tar.xz" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "v${{ steps.version.outputs.version }}"
+          name: "splash_installer ${{ steps.version.outputs.version }}"
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: ${{ steps.package.outputs.tarball }}
